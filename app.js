@@ -5,7 +5,7 @@
    Nel codice non c'è nessun dato: l'accesso è riservato agli account Google autorizzati (regole di sicurezza in Firebase).
    Al vecchio indirizzo (GitHub Pages) l'app funziona ancora in modalità "solo su questo telefono", per recuperare i dati. */
 
-const VERSIONE = '3.3';
+const VERSIONE = '3.4';
 const CASSA_A = 'Annalisa';           // a chi si consegnano i soldi raccolti (presidente dell'associazione)
 const KEY = 'arca-vendite-2027';      // nome storico della memoria: non cambiarlo, altrimenti si perdono i dati
 const KEY_UI = 'arca-vendite-2027-ui';
@@ -46,7 +46,7 @@ const slug = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ
 /* ---------- Dati ---------- */
 let UIp = {}; try { UIp = JSON.parse(localStorage.getItem(KEY_UI) || '{}') || {}; } catch (e) { UIp = {}; }
 let S = CLOUD ? loadCloud() : load();
-const UI = { view: 'home', homeG: 'tutti', q: '', stato: 'tutti', g: 'tutti', venditore: null, locked: !!S.settings.pin };
+const UI = { view: 'home', homeG: 'tutti', q: '', stato: 'tutti', g: 'tutti', venditore: null, consPer: 'vend', consSolo: 'da', locked: !!S.settings.pin };
 let F = null;          // riga in modifica
 let FC = null;         // campagna in modifica
 let PINBUF = '', PINERR = '';
@@ -204,7 +204,7 @@ function normNome(v) {
 /* ---------- Render principale ---------- */
 const app = $('#app');
 const TITOLI = {
-  list: 'ELENCO', sellers: 'VENDITORI', more: 'ALTRO', camps: 'CAMPAGNE'
+  list: 'ELENCO', sellers: 'VENDITORI', more: 'ALTRO', camps: 'CAMPAGNE', cons: 'CONSEGNE'
 };
 
 function render() {
@@ -225,7 +225,7 @@ function render() {
   const sub = UI.view === 'camps'
     ? `<p>Ogni vendita (Natale, Pasqua…) ha i suoi conti</p>`
     : `<button class="camp-pill" data-act="view" data-v="camps">${UI.view === 'home' ? 'Cambia campagna' : esc(c.nome)}${c.stato === 'chiusa' ? ' · chiusa' : ''} ▾</button>`;
-  const body = { home: vHome, list: vList, sellers: vSellers, more: vMore, camps: vCamps }[UI.view]();
+  const body = { home: vHome, list: vList, sellers: vSellers, more: vMore, camps: vCamps, cons: vCons }[UI.view]();
   app.innerHTML = `<header class="top">${sy}<h1 class="h">${t}</h1>${sub}</header><main>${body}</main>${tabs()}`;
   document.body.classList.add('nav');
   statoSync();
@@ -292,6 +292,7 @@ function vHome() {
       ${tile('Da consegnare', s.dacons, 'pezzi', 'daCons', s.dacons > 0)}
       ${tile('Da incassare', eur(s.dainc), `${s.nInc} ${s.nInc === 1 ? 'riga' : 'righe'}`, 'daInc', s.dainc > 0)}
     </div></div>
+    ${s.dacons ? '<button class="btn block" data-act="view" data-v="cons">Resoconto consegne: cosa consegnare e a chi</button>' : ''}
     <div class="cols">${g === 'tutti' ? cassaCard() : ''}
     ${magazzino()}
     ${contoCard(all)}</div>`;
@@ -433,8 +434,75 @@ function vSellers() {
      <span class="r">incassato <b>${eur(o.inc)}</b><br>${o.dainc ? `da incassare <b class="due">${eur(o.dainc)}</b>` : ''}</span></button>`).join('');
   const frows = [...f.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) =>
     `<div class="rowbtn" style="cursor:default"><span>${esc(k)}</span><span class="r"><b>${n}</b> pezzi</span></div>`).join('');
-  return `<div class="cols"><div class="card"><div class="ct h">VENDITORI <small>tocca per vedere le righe</small></div>${rows}</div>
+  return `<button class="btn primary block cnew" data-act="view" data-v="cons">Resoconto consegne: cosa consegnare e a chi</button>
+    <div class="cols"><div class="card"><div class="ct h">VENDITORI <small>tocca per vedere le righe</small></div>${rows}</div>
     <div class="card"><div class="ct h">HANNO CONSEGNATO AI VENDITORI</div>${frows}</div></div>`;
+}
+
+/* ---------- Consegne: cosa consegnare e a chi ---------- */
+function gruppa(L, k) {
+  const m = new Map();
+  for (const r of L) { const n = (r[k] || '').trim() || '(non indicato)'; if (!m.has(n)) m.set(n, []); m.get(n).push(r); }
+  return [...m].sort((a, b) => a[0].localeCompare(b[0], 'it'));
+}
+/* "3 Calendario · 2 Panettone" */
+function qtaTxt(L, sep = ' · ') {
+  const m = new Map();
+  for (const r of L) { const n = prod(r.prodotto).nome; m.set(n, (m.get(n) || 0) + pezzi(r)); }
+  return [...m].map(([n, q]) => `${q} ${n}`).join(sep);
+}
+const sommaInc = L => L.reduce((a, r) => a + daIncassare(r), 0);
+function vCons() {
+  const L = R().filter(r => pezzi(r) > 0 && (UI.consSolo === 'tutto' || !r.consegnato));
+  const voce = r => `<button class="badge ${r.consegnato ? 'ok' : 'todo'}" data-act="tcons" data-id="${r.id}">${r.consegnato ? '✓ ' : ''}${esc(prod(r.prodotto).nome)} × ${pezzi(r)}${r.spedizione && !r.consegnato ? ' · da spedire' : ''}</button>`;
+  const riga = (nome, rs, sub) => {
+    const d = sommaInc(rs);
+    return `<div class="cons-r"><div class="rec-top"><div><div class="rec-t">${esc(nome)}</div>${sub ? `<div class="rec-s">${sub}</div>` : ''}</div>
+      ${d ? `<div class="rec-s r">da incassare<br><b class="due">${eur(d)}</b></div>` : ''}</div><div class="tags">${rs.map(voce).join('')}</div></div>`;
+  };
+  const chips = [['da', 'Solo da consegnare'], ['tutto', 'Anche già consegnati']]
+    .map(([k, l]) => `<button class="chip ${UI.consSolo === k ? 'on' : ''}" data-act="seg" data-k="consSolo" data-v="${k}">${l}</button>`).join('');
+  let body;
+  if (!L.length) body = `<div class="empty">${R().length ? 'Tutto consegnato.' : 'Ancora nessun dato in questa campagna.'}</div>`;
+  else if (UI.consPer === 'acq') {
+    const V = L.filter(r => r.tipo !== 'conto');
+    const rows = gruppa(V, 'acquirente').map(([a, rs]) => {
+      const vs = [...new Set(rs.map(r => r.venditore).filter(Boolean))];
+      return riga(a, rs, vs.length ? 'vende ' + esc(vs.join(', ')) : '');
+    }).join('');
+    const cv = L.filter(r => r.tipo === 'conto');
+    body = `<div class="sum">Totale: ${qtaTxt(V) || 'niente'}</div>
+      <div class="card"><div class="ct h">ACQUIRENTI <small>${gruppa(V, 'acquirente').length}</small></div>${rows || '<p class="muted">Nessuna vendita.</p>'}</div>
+      ${cv.length ? `<div class="card"><div class="ct h">CONTO VENDITA <small>pezzi da dare ai venditori</small></div>${gruppa(cv, 'venditore').map(([v, rs]) => riga(v, rs)).join('')}</div>` : ''}`;
+  } else {
+    const card = ([v, rs]) => {
+      const cv = rs.filter(r => r.tipo === 'conto');
+      return `<div class="card"><div class="ct h">${esc(v).toUpperCase()} <small>${qtaTxt(rs)}</small></div>
+        ${gruppa(rs.filter(r => r.tipo !== 'conto'), 'acquirente').map(([a, x]) => riga(a, x)).join('')}
+        ${cv.length ? riga('Conto vendita', cv, 'pezzi da vendere') : ''}
+        ${rs.some(r => !r.consegnato) ? `<button class="btn small block" data-act="consShare" data-v="${esc(v)}">Condividi l'elenco con ${esc(v)}</button>` : ''}</div>`;
+    };
+    body = `<div class="sum">Totale: ${qtaTxt(L)}</div><div class="grid">${gruppa(L, 'venditore').map(card).join('')}</div>`;
+  }
+  return `${bannerChiusa()}<div class="seg">${seg('consPer', [['vend', 'Per venditore'], ['acq', 'Per acquirente']], UI.consPer)}</div>
+    <div class="chips">${chips}</div>
+    <p class="muted">Tocca un prodotto arancione per segnarlo consegnato oggi.</p>${body}`;
+}
+/* Testo da mandare al venditore (WhatsApp, messaggi…): solo ciò che è ancora da consegnare */
+function consTesto(v) {
+  const rs = R().filter(r => !r.consegnato && pezzi(r) > 0 && ((r.venditore || '').trim() || '(non indicato)') === v);
+  const t = [`${C().nome}: consegne per ${v}`, `Totale: ${qtaTxt(rs, ', ')}`, ''];
+  for (const [a, x] of gruppa(rs.filter(r => r.tipo !== 'conto'), 'acquirente')) {
+    const d = sommaInc(x);
+    t.push(`• ${a}: ${qtaTxt(x, ', ')}${x.some(r => r.spedizione) ? ' (da spedire)' : ''}${d ? ` – da incassare ${eur(d)}` : ''}`);
+  }
+  const cv = rs.filter(r => r.tipo === 'conto');
+  if (cv.length) t.push(`• Conto vendita, da vendere: ${qtaTxt(cv, ', ')}`);
+  return t.join('\n');
+}
+async function condividiTesto(title, text) {
+  if (navigator.share) { try { await navigator.share({ title, text }); } catch (e) { } return; }
+  try { await navigator.clipboard.writeText(text); toast('Elenco copiato: incollalo dove vuoi'); } catch (e) { alert(text); }
 }
 
 /* ---------- Campagne ---------- */
@@ -486,6 +554,7 @@ function vMore() {
       <li><b>+ Nuova</b>: segna una vendita o un conto vendita nella campagna aperta.</li>
       <li>Nell'<b>Elenco</b> tocca il bollino arancione «Da consegnare» o «Da incassare» per segnarlo fatto con la data di oggi. Tocca la riga per modificarla.</li>
       <li><b>Conto vendita</b>: segna quanti pezzi affidi al venditore; contano subito come venduti (meno gli eventuali resi); poi aggiorna resi e soldi versati.</li>
+      <li><b>Resoconto consegne</b> (da Venditori o dal Riepilogo): cosa consegnare e a chi, per venditore o per acquirente. «Condividi» manda al venditore l'elenco dei suoi acquirenti.</li>
       <li><b>Chi consegna al venditore</b> e <b>venditore</b> possono essere la stessa persona.</li>
       <li>I nomi già usati compaiono come suggerimento mentre scrivi: sceglili per non creare doppioni.</li></ul></div>
     ${!CLOUD || FB.admin ? `<div class="card"><div class="ct h">ZONA PERICOLOSA</div>
@@ -760,6 +829,7 @@ const ACT = {
   seg: el => { UI[el.dataset.k] = el.dataset.v; render(); },
   go: el => { UI.view = 'list'; UI.stato = el.dataset.stato; UI.g = el.dataset.g || 'tutti'; UI.venditore = null; UI.q = ''; render(); window.scrollTo(0, 0); },
   seller: el => { UI.view = 'list'; UI.venditore = el.dataset.v; UI.stato = 'tutti'; UI.g = 'tutti'; UI.q = ''; render(); window.scrollTo(0, 0); },
+  consShare: el => condividiTesto('Consegne ' + el.dataset.v, consTesto(el.dataset.v)),
   clearSeller: () => { UI.venditore = null; render(); },
   edit: el => openForm(el.dataset.id),
   tcons: el => {
